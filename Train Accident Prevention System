@@ -1,0 +1,142 @@
+/* train_prevention.c
+   Train Accident Prevention System (simulation)
+   - Simulates sensors: speed, obstacle distance, track integrity
+   - Computes risk score, sends alert, engages braking if needed
+*/
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <time.h>
+#include <unistd.h>
+#include <pthread.h>
+
+#define LOOP_DELAY_MS 500     // main loop delay in ms
+#define RISK_THRESHOLD 70     // risk % to trigger warning
+#define BRAKE_THRESHOLD 85    // risk % to auto-brake
+
+typedef struct {
+    double speed_kmph;       // train speed
+    double obstacle_m;       // distance to obstacle (-1 = none)
+    bool track_ok;           // track integrity sensor
+    double latitude;         // GPS lat (sim)
+    double longitude;        // GPS lon (sim)
+    time_t timestamp;
+} SensorData;
+
+/* --- Simulation helpers (replace with real sensor reads) --- */
+
+// Random double in [min,max]
+static double randd(double min, double max) {
+    return min + (max - min) * (double)rand() / RAND_MAX;
+}
+
+// Simulate reading sensors
+SensorData read_simulated_sensors() {
+    SensorData s;
+    s.speed_kmph = randd(0, 140); // realistic train speeds
+    // 20% chance of obstacle
+    if (randd(0, 1) < 0.20) s.obstacle_m = randd(5, 200);
+    else s.obstacle_m = -1;
+    // 5% chance of track fault
+    s.track_ok = (randd(0,1) > 0.05);
+    // Simulated GPS
+    s.latitude  = 12.9716 + randd(-0.01, 0.01);
+    s.longitude = 77.5946 + randd(-0.01, 0.01);
+    s.timestamp = time(NULL);
+    return s;
+}
+
+/* --- Risk computation --- */
+int compute_risk(const SensorData *s) {
+    double risk = 0.0;
+
+    // Speed contribution (0-40%)
+    double speed_contrib = (s->speed_kmph / 160.0) * 40.0;
+    if (speed_contrib > 40.0) speed_contrib = 40.0;
+    risk += speed_contrib;
+
+    // Obstacle contribution (0-45%)
+    if (s->obstacle_m > 0) {
+        double d = s->obstacle_m;
+        double obs_contrib = 45.0 * (1.0 / (1.0 + d/20.0));
+        if (obs_contrib > 45.0) obs_contrib = 45.0;
+        risk += obs_contrib;
+    }
+
+    // Track fault contribution (0 or 25%)
+    if (!s->track_ok) risk += 25.0;
+
+    if (risk > 100.0) risk = 100.0;
+    return (int)(risk + 0.5);
+}
+
+/* --- Actions --- */
+void send_alert(const SensorData *s, int risk) {
+    char timestr[32];
+    strftime(timestr, sizeof(timestr), "%Y-%m-%d %H:%M:%S", localtime(&s->timestamp));
+    printf("[ALERT] %s | Risk=%d%% | Speed=%.1f km/h | Obstacle=%.1f m | Track=%s | GPS=(%.5f,%.5f)\n",
+           timestr, risk, s->speed_kmph,
+           (s->obstacle_m < 0 ? -1.0 : s->obstacle_m),
+           s->track_ok ? "OK" : "FAULT",
+           s->latitude, s->longitude);
+}
+
+void engage_brake(const SensorData *s) {
+    printf(">>> EMERGENCY BRAKE ENGAGED at speed %.1f km/h\n", s->speed_kmph);
+}
+
+void log_telemetry(const SensorData *s, int risk) {
+    FILE *f = fopen("telemetry.log", "a");
+    if (!f) return;
+    char timestr[32];
+    strftime(timestr, sizeof(timestr), "%Y-%m-%d %H:%M:%S", localtime(&s->timestamp));
+    fprintf(f, "%s,%.1f,%.1f,%d,%d,%.5f,%.5f\n",
+            timestr, s->speed_kmph, s->obstacle_m, s->track_ok, risk, s->latitude, s->longitude);
+    fclose(f);
+}
+
+/* --- Heartbeat thread --- */
+void *heartbeat_thread(void *arg) {
+    (void)arg;
+    while (1) {
+        printf("[HEARTBEAT] System running\n");
+        sleep(10);
+    }
+    return NULL;
+}
+
+/* --- Main --- */
+int main(void) {
+    srand((unsigned)time(NULL));
+    pthread_t hb;
+    if (pthread_create(&hb, NULL, heartbeat_thread, NULL) != 0) {
+        perror("pthread_create");
+        return 1;
+    }
+
+    printf("Train Accident Prevention System (simulation). Press Ctrl+C to stop.\n");
+    while (1) {
+        SensorData s = read_simulated_sensors();
+        int risk = compute_risk(&s);
+        log_telemetry(&s, risk);
+
+        if (risk >= BRAKE_THRESHOLD) {
+            send_alert(&s, risk);
+            engage_brake(&s);
+        } else if (risk >= RISK_THRESHOLD) {
+            send_alert(&s, risk);
+            printf("Warning: Reduce speed!\n");
+        } else {
+            printf("[OK] Risk=%d%% Speed=%.1f km/h ", risk, s.speed_kmph);
+            if (s.obstacle_m >= 0)
+                printf("Obstacle=%.1f m ", s.obstacle_m);
+            printf("Track=%s\n", s.track_ok ? "OK" : "FAULT");
+        }
+
+        usleep(LOOP_DELAY_MS * 1000);
+    }
+
+    pthread_join(hb, NULL);
+    return 0;
+}
